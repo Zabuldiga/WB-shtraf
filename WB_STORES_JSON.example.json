@@ -1,0 +1,9 @@
+{
+  "stores": [
+    {"name": "Магазин 1", "token": "WB_API_TOKEN_1"},
+    {"name": "Магазин 2", "token": "WB_API_TOKEN_2"},
+    {"name": "Магазин 3", "token": "WB_API_TOKEN_3"},
+    {"name": "Магазин 4", "token": "WB_API_TOKEN_4"},
+    {"name": "Магазин 5", "token": "WB_API_TOKEN_5"}
+  ]
+}
