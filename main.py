@@ -3,15 +3,10 @@ import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
 
 import requests
-from google.oauth2 import service_account
-from google.auth.transport.requests import AuthorizedSession
 
 WB_URL = "https://seller-analytics-api.wildberries.ru/api/analytics/v1/measurement-penalties"
-SHEET_ID = "16ktHKrPpbN3uUD0jq1ET-Zr-NLkbn4OyCDPShKLuktY"
-SHEET_GID = 201209414
 PAGE_LIMIT = 1000
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
@@ -82,44 +77,14 @@ def wb_get_all(store, start, end):
     return collected
 
 
-def google_session():
-    raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-    if not raw:
-        raise RuntimeError("Не задан GitHub Secret GOOGLE_SERVICE_ACCOUNT_JSON")
-    info = json.loads(raw)
-    credentials = service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
-    return AuthorizedSession(credentials)
-
-
-def google_request(session, method, url, **kwargs):
-    response = session.request(method, url, timeout=60, **kwargs)
-    if not response.ok:
-        raise RuntimeError(f"Google Sheets API {response.status_code}: {response.text[:1200]}")
-    return response.json() if response.text else {}
-
-
-def find_tab_title(session):
-    url = f"https://sheets.googleapis.com/v4/spreadsheets/{SHEET_ID}"
-    metadata = google_request(session, "GET", url, params={"fields": "sheets.properties"})
-    for sheet in metadata.get("sheets", []):
-        props = sheet.get("properties", {})
-        if int(props.get("sheetId", -1)) == SHEET_GID:
-            return props["title"]
-    raise RuntimeError(f"В таблице не найден лист с gid={SHEET_GID}")
-
-
-def safe_cell(value):
-    if value is None:
-        return ""
-    if isinstance(value, (int, float, bool)):
-        return value
-    return str(value)
-
-
 def write_sheet(results, start, end):
-    session = google_session()
-    tab = find_tab_title(session)
-    # Summary rows followed by the full list of individual measurements.
+    url = os.environ.get("GOOGLE_SCRIPT_URL", "").strip()
+    token = os.environ.get("GOOGLE_SCRIPT_TOKEN", "").strip()
+    if not url:
+        raise RuntimeError("Не задан GitHub Secret GOOGLE_SCRIPT_URL")
+    if not token:
+        raise RuntimeError("Не задан GitHub Secret GOOGLE_SCRIPT_TOKEN")
+
     summary = [
         ["ОТЧЁТ WILDBERRIES — УДЕРЖАНИЯ ЗА ЗАНИЖЕНИЕ ГАБАРИТОВ"],
         [f"Период: {start.strftime('%d.%m.%Y %H:%M UTC')} — {end.strftime('%d.%m.%Y %H:%M UTC')} (последние 30 дней)"],
@@ -161,44 +126,23 @@ def write_sheet(results, start, end):
                 r.get("isValidDt", ""), "\n".join(r.get("photoUrls") or [])
             ])
     values = summary + [[""]] + details
-    # Clear only the designated empty report tab, then write the fresh report.
-    base = f"https://sheets.googleapis.com/v4/spreadsheets/{SHEET_ID}/values"
-    quoted_tab = "'" + tab.replace("'", "''") + "'"
-    clear_url = f"{base}/{quote(quoted_tab + '!A:O', safe='')}:clear"
-    google_request(session, "POST", clear_url, json={})
-    update_url = f"https://sheets.googleapis.com/v4/spreadsheets/{SHEET_ID}/values:batchUpdate"
-    google_request(session, "POST", update_url, json={
-        "valueInputOption": "USER_ENTERED",
-        "data": [{
-            "range": f"{quoted_tab}!A1",
-            "majorDimension": "ROWS",
-            "values": [[safe_cell(v) for v in row] for row in values],
-        }],
-    })
-    # Format headings and freeze the detailed header.
-    sheet_meta_url = f"https://sheets.googleapis.com/v4/spreadsheets/{SHEET_ID}:batchUpdate"
-    google_request(session, "POST", sheet_meta_url, json={"requests": [
-        {"repeatCell": {
-            "range": {"sheetId": SHEET_GID, "startRowIndex": 0, "endRowIndex": 1},
-            "cell": {"userEnteredFormat": {"textFormat": {"bold": True, "fontSize": 14}}},
-            "fields": "userEnteredFormat.textFormat"
-        }},
-        {"repeatCell": {
-            "range": {"sheetId": SHEET_GID, "startRowIndex": 2, "endRowIndex": 3},
-            "cell": {"userEnteredFormat": {"textFormat": {"bold": True}, "backgroundColor": {"red": 0.85, "green": 0.9, "blue": 0.98}}},
-            "fields": "userEnteredFormat(textFormat,backgroundColor)"
-        }},
-        {"repeatCell": {
-            "range": {"sheetId": SHEET_GID, "startRowIndex": detail_header_row - 1, "endRowIndex": detail_header_row},
-            "cell": {"userEnteredFormat": {"textFormat": {"bold": True}, "backgroundColor": {"red": 0.85, "green": 0.9, "blue": 0.98}, "wrapStrategy": "WRAP"}},
-            "fields": "userEnteredFormat(textFormat,backgroundColor,wrapStrategy)"
-        }},
-        {"updateSheetProperties": {
-            "properties": {"sheetId": SHEET_GID, "gridProperties": {"frozenRowCount": 3}},
-            "fields": "gridProperties.frozenRowCount"
-        }}
-    ]})
-    log(f"Google-таблица обновлена: лист «{tab}»")
+    # Apps Script setValues requires a rectangular matrix: pad all rows to 15 columns.
+    values = [list(row) + [""] * (15 - len(row)) for row in values]
+
+    log("Отправляю отчёт в Google Sheets через Apps Script")
+    response = requests.post(
+        url,
+        json={"token": token, "values": values, "detailHeaderRow": detail_header_row},
+        timeout=120,
+    )
+    response.raise_for_status()
+    try:
+        result = response.json()
+    except ValueError:
+        raise RuntimeError(f"Apps Script вернул не JSON: {response.text[:1000]}")
+    if not result.get("ok"):
+        raise RuntimeError("Apps Script: " + str(result.get("error", "неизвестная ошибка")))
+    log(f"Google-таблица обновлена: {result.get('sheetName', 'целевой лист')}")
 
 
 def main():
