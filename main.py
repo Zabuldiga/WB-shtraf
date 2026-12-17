@@ -166,7 +166,7 @@ def write_sheet(results, start, end):
     quoted_tab = "'" + tab.replace("'", "''") + "'"
     clear_url = f"{base}/{quote(quoted_tab + '!A:O', safe='')}:clear"
     google_request(session, "POST", clear_url, json={})
-    update_url = f"{base}/{SHEET_ID}/values:batchUpdate"
+    update_url = f"https://sheets.googleapis.com/v4/spreadsheets/{SHEET_ID}/values:batchUpdate"
     google_request(session, "POST", update_url, json={
         "valueInputOption": "USER_ENTERED",
         "data": [{
