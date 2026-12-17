@@ -40,47 +40,52 @@ def month_window():
 
 
 def request_wb_page(store, params):
-    """Выполняет запрос с повторными попытками при ограничении частоты WB."""
+    """Запрос к WB с корректной обработкой лимита конкретного метода."""
     headers = {"Authorization": store["token"]}
-    max_retries = 6
+    response = requests.get(WB_URL, headers=headers, params=params, timeout=90)
 
-    for attempt in range(max_retries + 1):
-        response = requests.get(WB_URL, headers=headers, params=params, timeout=90)
+    if response.status_code == 429:
+        retry_value = response.headers.get("X-Ratelimit-Retry", "").strip()
+        reset_value = response.headers.get("X-Ratelimit-Reset", "").strip()
+        detail = ""
+        try:
+            body = response.json()
+            detail = str(body.get("detail") or body.get("title") or "")
+        except ValueError:
+            detail = response.text[:500]
 
-        if response.status_code == 429:
-            if attempt >= max_retries:
-                raise RuntimeError(
-                    f"429: WB продолжает ограничивать запросы после {max_retries} повторных попыток"
-                )
+        try:
+            retry_seconds = int(float(retry_value))
+        except (TypeError, ValueError):
+            retry_seconds = None
 
-            # Сначала учитываем Retry-After от WB; если его нет — используем
-            # возрастающую паузу, чтобы не повторять запрос слишком часто.
-            retry_after = response.headers.get("Retry-After", "").strip()
-            try:
-                wait_seconds = float(retry_after)
-            except (TypeError, ValueError):
-                wait_seconds = min(60 * (2 ** attempt), 300)
-
-            wait_seconds = max(60, min(wait_seconds, 900))
-            log(
-                f"  {store['name']}: WB вернул 429. "
-                f"Повтор {attempt + 1}/{max_retries} через {int(wait_seconds)} сек."
+        if retry_seconds is not None:
+            retry_minutes = max(1, (retry_seconds + 59) // 60)
+            raise RuntimeError(
+                f"429: Wildberries разрешит следующий запрос через примерно "
+                f"{retry_minutes} мин. (X-Ratelimit-Retry={retry_value} сек.). "
+                f"Не запускайте проверку повторно до истечения этого времени. "
+                f"{detail}"
             )
-            time.sleep(wait_seconds)
-            continue
 
-        if response.status_code == 401:
-            raise RuntimeError("401: токен не принят — проверьте API-токен и категорию «Аналитика»")
-        if response.status_code == 403:
-            raise RuntimeError("403: у токена нет доступа к отчёту")
-        if response.status_code == 402:
-            raise RuntimeError("402: Wildberries сообщил о необходимости оплаты")
+        # Документированный лимит этого метода для базового токена — 1 запрос за 6 часов.
+        # Если WB не прислал Retry-заголовок, не делаем бессмысленные повторы.
+        raise RuntimeError(
+            "429: WB не прислал X-Ratelimit-Retry. Для базового токена метод "
+            "«Удержания за занижение габаритов» ограничен 1 запросом за 6 часов. "
+            "Подождите до 6 часов с момента предыдущего запроса и запустите проверку снова. "
+            f"{detail}"
+        )
 
-        response.raise_for_status()
-        return response
+    if response.status_code == 401:
+        raise RuntimeError("401: токен не принят — проверьте API-токен и категорию «Аналитика»")
+    if response.status_code == 403:
+        raise RuntimeError("403: у токена нет доступа к отчёту")
+    if response.status_code == 402:
+        raise RuntimeError("402: Wildberries сообщил о необходимости оплаты")
 
-    raise RuntimeError("Не удалось получить ответ Wildberries")
-
+    response.raise_for_status()
+    return response
 
 def wb_get_all(store, start, end):
     params = {
@@ -103,9 +108,15 @@ def wb_get_all(store, start, end):
         if not reports or len(collected) >= total or len(reports) < PAGE_LIMIT:
             break
         params["offset"] += len(reports)
-        # Для следующей страницы выдерживаем минутный интервал.
-        log(f"  {store['name']}: ожидание 60 секунд перед следующей страницей")
-        time.sleep(60)
+        # Для базового токена метод ограничен одним запросом за 6 часов.
+        # Не пытаемся обходить лимит пагинацией: сообщаем о нём явно.
+        log(f"  {store['name']}: требуется следующая страница; WB применяет лимит метода к базовому токену")
+        raise RuntimeError(
+            "Для базового токена WB разрешает только 1 запрос за 6 часов к этому методу; "
+            "получить следующую страницу в рамках текущего запуска нельзя. "
+            "Используйте персональный/сервисный/базовый токен с секретом либо запрашивайте "
+            "отчёт в пределах доступного лимита."
+        )
     return collected
 
 
