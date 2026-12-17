@@ -8,7 +8,6 @@ import requests
 
 WB_URL = "https://seller-analytics-api.wildberries.ru/api/analytics/v1/measurement-penalties"
 PAGE_LIMIT = 1000
-SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
 
 def log(message):
