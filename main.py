@@ -39,8 +39,50 @@ def month_window():
     return start, end
 
 
-def wb_get_all(store, start, end):
+def request_wb_page(store, params):
+    """Выполняет запрос с повторными попытками при ограничении частоты WB."""
     headers = {"Authorization": store["token"]}
+    max_retries = 6
+
+    for attempt in range(max_retries + 1):
+        response = requests.get(WB_URL, headers=headers, params=params, timeout=90)
+
+        if response.status_code == 429:
+            if attempt >= max_retries:
+                raise RuntimeError(
+                    f"429: WB продолжает ограничивать запросы после {max_retries} повторных попыток"
+                )
+
+            # Сначала учитываем Retry-After от WB; если его нет — используем
+            # возрастающую паузу, чтобы не повторять запрос слишком часто.
+            retry_after = response.headers.get("Retry-After", "").strip()
+            try:
+                wait_seconds = float(retry_after)
+            except (TypeError, ValueError):
+                wait_seconds = min(60 * (2 ** attempt), 300)
+
+            wait_seconds = max(60, min(wait_seconds, 900))
+            log(
+                f"  {store['name']}: WB вернул 429. "
+                f"Повтор {attempt + 1}/{max_retries} через {int(wait_seconds)} сек."
+            )
+            time.sleep(wait_seconds)
+            continue
+
+        if response.status_code == 401:
+            raise RuntimeError("401: токен не принят — проверьте API-токен и категорию «Аналитика»")
+        if response.status_code == 403:
+            raise RuntimeError("403: у токена нет доступа к отчёту")
+        if response.status_code == 402:
+            raise RuntimeError("402: Wildberries сообщил о необходимости оплаты")
+
+        response.raise_for_status()
+        return response
+
+    raise RuntimeError("Не удалось получить ответ Wildberries")
+
+
+def wb_get_all(store, start, end):
     params = {
         "dateFrom": start.isoformat(timespec="seconds").replace("+00:00", "Z"),
         "dateTo": end.isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -49,16 +91,7 @@ def wb_get_all(store, start, end):
     }
     collected = []
     while True:
-        response = requests.get(WB_URL, headers=headers, params=params, timeout=90)
-        if response.status_code == 401:
-            raise RuntimeError("401: токен не принят — проверьте API-токен и категорию «Аналитика»")
-        if response.status_code == 403:
-            raise RuntimeError("403: у токена нет доступа к отчёту")
-        if response.status_code == 402:
-            raise RuntimeError("402: Wildberries сообщил о необходимости оплаты")
-        if response.status_code == 429:
-            raise RuntimeError("429: превышен лимит запросов Wildberries")
-        response.raise_for_status()
+        response = request_wb_page(store, params)
         payload = response.json()
         data = payload.get("data") or {}
         reports = data.get("reports") or []
@@ -70,8 +103,8 @@ def wb_get_all(store, start, end):
         if not reports or len(collected) >= total or len(reports) < PAGE_LIMIT:
             break
         params["offset"] += len(reports)
-        # WB limit for this endpoint: 1 request/minute per seller profile.
-        log(f"  {store['name']}: достигнут лимит страницы; ожидание 60 секунд")
+        # Для следующей страницы выдерживаем минутный интервал.
+        log(f"  {store['name']}: ожидание 60 секунд перед следующей страницей")
         time.sleep(60)
     return collected
 
@@ -169,9 +202,15 @@ def main():
                 "name": store["name"], "reports": [], "gross": 0.0,
                 "reversed": 0.0, "net": 0.0, "status": "ОШИБКА: " + message,
             })
-    write_sheet(results, start, end)
+    # Не перезаписываем таблицу неполным отчётом: если хотя бы один магазин
+    # не удалось проверить, сохраняем предыдущие данные и завершаем запуск ошибкой.
     if errors:
-        raise RuntimeError("Не все магазины проверены успешно:\n" + "\n".join(errors))
+        raise RuntimeError(
+            "Не все магазины проверены успешно. Google Таблица не изменена:\n"
+            + "\n".join(errors)
+        )
+
+    write_sheet(results, start, end)
 
 
 if __name__ == "__main__":
