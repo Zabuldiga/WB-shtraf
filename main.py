@@ -10,6 +10,24 @@ WB_URL = "https://seller-analytics-api.wildberries.ru/api/analytics/v1/measureme
 PAGE_LIMIT = 1000
 
 
+def format_wb_date(value):
+    """Преобразует ISO-дату WB в читаемый формат ДД.ММ.ГГГГ."""
+    if value in (None, ""):
+        return ""
+    if isinstance(value, str):
+        raw = value.strip()
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            # Не сдвигаем дату по часовому поясу: показываем дату/время,
+            # как их вернул WB. Время добавляем только если оно не полночь.
+            if parsed.hour or parsed.minute or parsed.second:
+                return parsed.strftime("%d.%m.%Y %H:%M")
+            return parsed.strftime("%d.%m.%Y")
+        except ValueError:
+            return value
+    return value
+
+
 def log(message):
     print(message, flush=True)
 
@@ -215,18 +233,15 @@ def write_sheet(results, start, end):
             gross = float(r.get("penaltyAmount") or 0)
             reversed_amount = float(r.get("reversalAmount") or 0)
             details.append([
-                item["name"], r.get("dtBonus", ""), r.get("nmId", ""),
+                item["name"], format_wb_date(r.get("dtBonus", "")), r.get("nmId", ""),
                 r.get("subjectName", ""), r.get("dimId", ""),
                 gross, reversed_amount, round(gross - reversed_amount, 2),
-                # В API WB поля без суффикса Sup — фактические замеры склада,
-                # а поля с суффиксом Sup — габариты карточки товара.
                 " × ".join(str(r.get(k + "Sup", "")) for k in ("width", "length", "height")),
                 " × ".join(str(r.get(k, "")) for k in ("width", "length", "height")),
                 r.get("volumeSup", ""), r.get("volume", ""),
                 "Да" if r.get("isValid") is True else ("Нет" if r.get("isValid") is False else ""),
-                r.get("isValidDt", ""), "\n".join(r.get("photoUrls") or [])
+                format_wb_date(r.get("isValidDt", "")), "\n".join(r.get("photoUrls") or [])
             ])
-    # Отдельный раздел ранних предупреждений по свежим складским замерам.
     warnings = [[
         "РАННИЕ ПРЕДУПРЕЖДЕНИЯ — СКЛАДСКИЕ ЗАМЕРЫ С РАСХОЖДЕНИЯМИ",
         "", "", "", "", "", "", "", "", "", "", "", "", "", ""
@@ -241,13 +256,13 @@ def write_sheet(results, start, end):
             if not is_dimension_mismatch(r):
                 continue
             warnings.append([
-                item["name"], r.get("dt", r.get("date", r.get("measurementDate", ""))),
+                item["name"], format_wb_date(r.get("dt", r.get("date", r.get("measurementDate", "")))),
                 r.get("nmId", ""), r.get("subjectName", ""), r.get("dimId", ""),
                 " × ".join(str(r.get(k + "Sup", "")) for k in ("width", "length", "height")),
                 " × ".join(str(r.get(k, "")) for k in ("width", "length", "height")),
                 r.get("volumeSup", ""), r.get("volume", ""), "ДА — проверить карточку",
                 "Подтверждён" if r.get("isValid") is True else ("Отменён" if r.get("isValid") is False else "Не указан"),
-                r.get("isValidDt", ""), "\\n".join(r.get("photoUrls") or []), "", ""
+                format_wb_date(r.get("isValidDt", "")), "\n".join(r.get("photoUrls") or []), "", ""
             ])
 
     values = summary + [[""]] + details + [[""]] + warnings
@@ -297,11 +312,10 @@ def main():
                 "name": store["name"], "reports": [], "gross": 0.0,
                 "reversed": 0.0, "net": 0.0, "status": "ОШИБКА: " + message,
             })
-    # Не перезаписываем таблицу неполным отчётом: если хотя бы один магазин
-    # не удалось проверить, сохраняем предыдущие данные и завершаем запуск ошибкой.
     if errors:
         raise RuntimeError(
-            "Не все магазины проверены успешно. Google Таблица не изменена:\n"
+            "Не все магазины проверены успешно. Google Таблица не изменена:
+"
             + "\n".join(errors)
         )
 
