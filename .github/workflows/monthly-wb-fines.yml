@@ -3,8 +3,8 @@ name: WB dimension fines
 on:
   workflow_dispatch:
   schedule:
-    # Every 8 hours: 00:15, 08:15, 16:15 UTC
-    - cron: "15 */8 * * *"
+    # Every day at 17:00 Barnaul time (10:00 UTC)
+    - cron: "0 10 * * *"
 
 permissions:
   contents: read
