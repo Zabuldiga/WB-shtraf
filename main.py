@@ -120,6 +120,62 @@ def wb_get_all(store, start, end):
     return collected
 
 
+
+WAREHOUSE_MEASUREMENTS_URL = (
+    "https://seller-analytics-api.wildberries.ru/api/analytics/v1/warehouse-measurements"
+)
+
+
+def wb_get_warehouse_measurements(store, start, end):
+    """Получает складские замеры для раннего выявления расхождений с карточкой."""
+    params = {
+        "dateFrom": start.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "dateTo": end.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "limit": 1000,
+        "offset": 0,
+    }
+    headers = {"Authorization": store["token"]}
+    response = requests.get(
+        WAREHOUSE_MEASUREMENTS_URL, headers=headers, params=params, timeout=90
+    )
+    if response.status_code == 429:
+        retry = response.headers.get("X-Ratelimit-Retry", "").strip()
+        suffix = f" Повторить через {retry} сек." if retry else " Для базового токена лимит — 1 запрос за 6 часов."
+        raise RuntimeError("429 при получении «Замеров склада»." + suffix)
+    if response.status_code in (401, 403, 402):
+        raise RuntimeError(
+            f"{response.status_code} при получении «Замеров склада»: проверьте токен и доступ."
+        )
+    response.raise_for_status()
+    payload = response.json()
+    data = payload.get("data") or {}
+    reports = data.get("reports") or []
+    if not isinstance(reports, list):
+        raise RuntimeError("Неожиданный формат «Замеров склада»: data.reports не является списком")
+    log(f"  {store['name']}: складских замеров получено {len(reports)}")
+    if len(reports) >= 1000:
+        log(f"  {store['name']}: получен максимум 1000 замеров; для базового токена пагинация ограничена лимитом API")
+    return reports
+
+
+def is_dimension_mismatch(measurement):
+    """True, если хотя бы один складской размер больше соответствующего размера карточки."""
+    for key in ("width", "length", "height"):
+        actual = measurement.get(key)
+        card = measurement.get(key + "Sup")
+        try:
+            if actual not in (None, "") and card not in (None, ""):
+                if float(actual) > float(card):
+                    return True
+        except (TypeError, ValueError):
+            continue
+    try:
+        actual_volume = float(measurement.get("volume") or 0)
+        card_volume = float(measurement.get("volumeSup") or 0)
+        return actual_volume > card_volume
+    except (TypeError, ValueError):
+        return False
+
 def write_sheet(results, start, end):
     url = os.environ.get("GOOGLE_SCRIPT_URL", "").strip()
     token = os.environ.get("GOOGLE_SCRIPT_TOKEN", "").strip()
@@ -170,7 +226,31 @@ def write_sheet(results, start, end):
                 "Да" if r.get("isValid") is True else ("Нет" if r.get("isValid") is False else ""),
                 r.get("isValidDt", ""), "\n".join(r.get("photoUrls") or [])
             ])
-    values = summary + [[""]] + details
+    # Отдельный раздел ранних предупреждений по свежим складским замерам.
+    warnings = [[
+        "РАННИЕ ПРЕДУПРЕЖДЕНИЯ — СКЛАДСКИЕ ЗАМЕРЫ С РАСХОЖДЕНИЯМИ",
+        "", "", "", "", "", "", "", "", "", "", "", "", "", ""
+    ], [
+        "Магазин", "Дата замера", "Артикул WB (nmId)", "Предмет", "ID замера",
+        "Габариты карточки Ш×Д×В, см", "Замеры склада Ш×Д×В, см",
+        "Объём карточки, л", "Объём склада, л", "Есть превышение",
+        "Статус замера", "Дата статуса", "Фотографии", "", ""
+    ]]
+    for item in results:
+        for r in item.get("warehouse_measurements", []):
+            if not is_dimension_mismatch(r):
+                continue
+            warnings.append([
+                item["name"], r.get("dt", r.get("date", r.get("measurementDate", ""))),
+                r.get("nmId", ""), r.get("subjectName", ""), r.get("dimId", ""),
+                " × ".join(str(r.get(k + "Sup", "")) for k in ("width", "length", "height")),
+                " × ".join(str(r.get(k, "")) for k in ("width", "length", "height")),
+                r.get("volumeSup", ""), r.get("volume", ""), "ДА — проверить карточку",
+                "Подтверждён" if r.get("isValid") is True else ("Отменён" if r.get("isValid") is False else "Не указан"),
+                r.get("isValidDt", ""), "\\n".join(r.get("photoUrls") or []), "", ""
+            ])
+
+    values = summary + [[""]] + details + [[""]] + warnings
     # Apps Script setValues requires a rectangular matrix: pad all rows to 15 columns.
     values = [list(row) + [""] * (15 - len(row)) for row in values]
 
@@ -200,12 +280,14 @@ def main():
         log(f"Проверяю магазин: {store['name']}")
         try:
             reports = wb_get_all(store, start, end)
+            warehouse_measurements = wb_get_warehouse_measurements(store, start, end)
             gross = sum(float(r.get("penaltyAmount") or 0) for r in reports)
             reversed_amount = sum(float(r.get("reversalAmount") or 0) for r in reports)
             results.append({
                 "name": store["name"], "reports": reports, "gross": gross,
                 "reversed": reversed_amount, "net": gross - reversed_amount,
                 "status": "OK",
+                "warehouse_measurements": warehouse_measurements,
             })
         except Exception as exc:
             message = str(exc)
