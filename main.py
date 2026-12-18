@@ -179,8 +179,10 @@ def wb_get_warehouse_measurements(store, start, end):
 def is_dimension_mismatch(measurement):
     """True, если хотя бы один складской размер больше соответствующего размера карточки."""
     for key in ("width", "length", "height"):
-        actual = measurement.get(key)
-        card = measurement.get(key + "Sup")
+        # По фактическому отображению в отчёте: без Sup — карточка,
+        # с Sup — замеры склада.
+        actual = measurement.get(key + "Sup")
+        card = measurement.get(key)
         try:
             if actual not in (None, "") and card not in (None, ""):
                 if float(actual) > float(card):
@@ -236,8 +238,8 @@ def write_sheet(results, start, end):
                 item["name"], format_wb_date(r.get("dtBonus", "")), r.get("nmId", ""),
                 r.get("subjectName", ""), r.get("dimId", ""),
                 gross, reversed_amount, round(gross - reversed_amount, 2),
-                " × ".join(str(r.get(k + "Sup", "")) for k in ("width", "length", "height")),
                 " × ".join(str(r.get(k, "")) for k in ("width", "length", "height")),
+                " × ".join(str(r.get(k + "Sup", "")) for k in ("width", "length", "height")),
                 r.get("volumeSup", ""), r.get("volume", ""),
                 "Да" if r.get("isValid") is True else ("Нет" if r.get("isValid") is False else ""),
                 format_wb_date(r.get("isValidDt", "")), "\n".join(r.get("photoUrls") or [])
