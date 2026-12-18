@@ -162,9 +162,11 @@ def write_sheet(results, start, end):
                 item["name"], r.get("dtBonus", ""), r.get("nmId", ""),
                 r.get("subjectName", ""), r.get("dimId", ""),
                 gross, reversed_amount, round(gross - reversed_amount, 2),
-                " × ".join(str(r.get(k, "")) for k in ("width", "length", "height")),
+                # В API WB поля без суффикса Sup — фактические замеры склада,
+                # а поля с суффиксом Sup — габариты карточки товара.
                 " × ".join(str(r.get(k + "Sup", "")) for k in ("width", "length", "height")),
-                r.get("volume", ""), r.get("volumeSup", ""),
+                " × ".join(str(r.get(k, "")) for k in ("width", "length", "height")),
+                r.get("volumeSup", ""), r.get("volume", ""),
                 "Да" if r.get("isValid") is True else ("Нет" if r.get("isValid") is False else ""),
                 r.get("isValidDt", ""), "\n".join(r.get("photoUrls") or [])
             ])
